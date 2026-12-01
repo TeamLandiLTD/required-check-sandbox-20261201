@@ -1,0 +1,55 @@
+name: Synthetic status verifier
+run-name: Synthetic verification ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        type: string
+        required: true
+      candidate_sha:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Evaluate synthetic data at the requested commit
+        env:
+          VERIFIER_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from urllib.request import Request, urlopen
+
+          base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+          sha = os.environ['CANDIDATE_SHA']
+          if not re.fullmatch('[a-f0-9]{40}', sha):
+              raise SystemExit('Expected a complete Git commit SHA')
+          headers = {'Authorization': 'Bearer ' + os.environ['VERIFIER_TOKEN'],
+                     'Accept': 'application/vnd.github.raw+json'}
+          request = Request(f'{base}/contents/case.json?ref={sha}', headers=headers)
+          with urlopen(request, timeout=15) as result:
+              fixture = json.load(result)
+          passed = fixture == {'readiness': 'ready'}
+          data = {'state': 'success' if passed else 'failure',
+                  'context': 'sandbox/linked-verification',
+                  'description': 'Synthetic candidate ready' if passed else 'Synthetic candidate held'}
+          headers['Content-Type'] = 'application/json'
+          status = Request(f'{base}/statuses/{sha}', json.dumps(data).encode(), headers, method='POST')
+          with urlopen(status, timeout=15) as result:
+              if result.status != 201:
+                  raise RuntimeError(f'Status publication returned HTTP {result.status}')
+          print(f'Published {data["state"]} on {sha}')
+          raise SystemExit(0 if passed else 1)
+          PY
