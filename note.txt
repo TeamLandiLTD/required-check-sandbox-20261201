@@ -1,1 +1,1 @@
-Same readiness, new head.
+Independent direct-update control.
